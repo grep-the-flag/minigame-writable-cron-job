@@ -7,6 +7,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -208,6 +209,29 @@ def test_a_helper_is_started_through_the_switch_and_its_status_returned(
     said = calls.read_text().split()
     assert said[:5] == ["run", "20001", "20000", "8", "4"]
     assert "flag" not in said
+
+
+def test_no_child_of_the_servers_becomes_an_account_before_it_runs_a_program(
+    system: System, switch: Switch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The account could stop such a child, and `Popen` would wait for it without an end. It hangs
+    every time where the account gets a processor to itself and almost never where it does not, so
+    this looks at how the children are started."""
+    switch("pass")
+    changing = {"user", "group", "extra_groups", "preexec_fn"}
+    real: Any = subprocess.Popen
+    started: list[set[str]] = []
+
+    def noted(argv: Any, **options: Any) -> Any:
+        started.append(changing & options.keys())
+        return real(argv, **{name: options[name] for name in options.keys() - changing})
+
+    monkeypatch.setattr(subprocess, "Popen", noted)
+    system.command("/usr/bin/true")
+    system.reap([20001])
+    system.as_account(20001, 20000, SHARE, "quick", "0", seconds=5)
+    system.service("/usr/bin/true").wait()
+    assert started == [set()] * 4
 
 
 def test_a_helper_that_does_not_read_is_no_error(system: System, switch: Switch) -> None:
