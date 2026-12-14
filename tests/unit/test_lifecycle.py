@@ -11,7 +11,7 @@ import pytest
 from game import payload
 from game.lifecycle import Lifecycle, Unfinished
 from game.payload import Invalid
-from game.system import Process
+from game.system import CommandFailed, Process
 from tests.payloads import body
 from tests.unit.fakes import Crash, FakeSystem
 
@@ -1100,4 +1100,32 @@ def test_a_large_team_is_removed_over_several_calls(system: FakeSystem) -> None:
             assert time.monotonic() - began < 0.4 + 0.2
     assert len(left) >= 2, "one call did it all: this showed nothing"
     assert left == sorted(set(left), reverse=True), "every call gets further"
+    assert_gone(system, game, sent)
+
+
+def test_no_account_keeps_the_others_from_their_turn(
+    system: FakeSystem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One whose helper never comes to an end uses up the call. It is not always the first one."""
+    game, sent = lifecycle(system), body(2)
+    provision(game, sent)
+    logins = system.logins()
+    stuck = logins[f"svc-{sent['team_handle']}"].uid
+    for player in sent["players"]:
+        system.path(f"/home/{sent['team_handle']}/{player['handle']}/file").write_text("x")
+    whole = FakeSystem.as_account
+
+    def one_hangs(self: FakeSystem, uid: int, *arguments: Any, **options: Any) -> int:
+        if uid == stuck:
+            raise CommandFailed("account.py clean", "timed out")
+        return whole(self, uid, *arguments, **options)
+
+    monkeypatch.setattr(FakeSystem, "as_account", one_hangs)
+    for _ in range(100):
+        with pytest.raises(Unfinished):
+            game.teardown(sent["team_id"])
+    homes = system.path(f"/home/{sent['team_handle']}")
+    assert [path.name for path in homes.iterdir()] == [f"svc-{sent['team_handle']}"]
+    monkeypatch.setattr(FakeSystem, "as_account", whole)
+    game.teardown(sent["team_id"])
     assert_gone(system, game, sent)

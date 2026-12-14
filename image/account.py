@@ -9,6 +9,7 @@ Whatever lies in a home was put there by a player. Nothing in it is opened but d
 link is followed. What this reports decides nothing about another team (`game/system.py`).
 """
 
+import contextlib
 import ctypes
 import os
 import stat
@@ -16,6 +17,8 @@ import sys
 from collections.abc import Callable
 
 CHANGED = 3
+# What a directory below the team's own, which nobody else can reach, is opened to.
+OPEN = 0o770
 ACLS = ("system.posix_acl_access", "system.posix_acl_default")
 IPC_RMID = 0
 
@@ -47,35 +50,53 @@ def write_flag(home: str) -> None:
 
 class Cleaner:
     """Takes what it can: the rest belongs to a teammate, and is taken once each of them has been
-    here and opened what is theirs."""
+    here and opened what is theirs.
+
+    It never goes deep: the directories inside one are moved up beside it first. A player's tree can
+    be deeper than a path may be long, by renaming one into another, and a host that confines the
+    container by path (AppArmor) lets nobody open anything down there. And it keeps no list: a
+    directory can hold more names than the container has memory for."""
 
     def __init__(self) -> None:
-        self.changed = False
+        self.changes = 0
+        self._moved = 0
 
     def empty(self, directory: str) -> None:
-        """Delete what is below the directory, the deepest first, and stay where this was called
-        from. It moves with `chdir`, one level at a time: a path to the bottom of a deep tree would
-        be longer than the kernel takes, and so would the list of open directories."""
-        if not self._enter(directory):
+        """Delete what is below the directory, and stay where this was called from."""
+        if not self._open(directory, os.fchdir):
             return
-        names: list[str] = []
-        waiting = [self._sweep()]
-        while waiting:
-            if not waiting[-1]:
-                waiting.pop()
-                os.chdir("..")
-                if names:
-                    self._try(lambda: os.rmdir(names[-1]))
-                    names.pop()
-            elif self._enter(name := waiting[-1].pop()):
-                names.append(name)
-                waiting.append(self._sweep())
-            else:
-                self._try(lambda name=name: os.rmdir(name))
+        before = -1
+        while before != self.changes:  # until a whole look finds nothing it can do
+            before = self.changes
+            self._sweep(self._dissolve)
+        os.chdir("..")
 
-    def _enter(self, name: str) -> bool:
-        """Go into a directory. One that is this account's is opened to the team first: an ACL on it
-        could shut a teammate out of what is theirs in there, whatever its mode says."""
+    def _dissolve(self, name: str) -> None:
+        if self._open(name, os.fchdir):
+            self._sweep(self._move_up)
+            os.chdir("..")
+        self._try(lambda: os.rmdir(name))
+
+    def _move_up(self, name: str) -> None:
+        self._open(name)  # moving a directory writes to it
+        while os.path.lexists(up := f"../{os.getpid()}.{self._moved}"):
+            self._moved += 1
+        self._try(lambda: os.rename(name, up))
+
+    def _sweep(self, directory: Callable[[str], None]) -> None:
+        """Delete everything in this directory but directories, and do this with those."""
+        with contextlib.suppress(OSError), os.scandir(".") as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    directory(entry.name)
+                else:
+                    self._try(lambda name=entry.name: os.unlink(name))
+
+    def _open(self, name: str, then: Callable[[int], None] = lambda descriptor: None) -> bool:
+        """Open a directory of this account's to the team: an ACL on it could shut a teammate out of
+        what is theirs in there, whatever its mode says. One of a teammate's that is not open yet is
+        left alone, because nothing in it could be deleted, and trying would take the time of who
+        can. Whether `then` could be done with it."""
         try:
             descriptor = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
         except OSError:
@@ -85,37 +106,23 @@ class Cleaner:
             if os.fstat(descriptor).st_uid == os.getuid():
                 for attribute in set(ACLS).intersection(os.listxattr(here)):
                     os.removexattr(here, attribute)
-                    self.changed = True
-                if stat.S_IMODE(os.fstat(descriptor).st_mode) != 0o770:
-                    os.chmod(here, 0o770)  # noqa: S103 - below the team's directory
-                    self.changed = True
-            os.fchdir(descriptor)
+                    self.changes += 1
+                if stat.S_IMODE(os.fstat(descriptor).st_mode) != OPEN:
+                    os.chmod(here, OPEN)
+                    self.changes += 1
+            elif stat.S_IMODE(os.fstat(descriptor).st_mode) != OPEN:
+                return False
+            then(descriptor)
         except OSError:
             return False
         finally:
             os.close(descriptor)
         return True
 
-    def _sweep(self) -> list[str]:
-        """Delete everything in this directory but directories, and name those."""
-        directories: list[str] = []
-        try:
-            with os.scandir(".") as entries:
-                for entry in entries:
-                    if entry.is_dir(follow_symlinks=False):
-                        directories.append(entry.name)
-                    else:
-                        self._try(lambda name=entry.name: os.unlink(name))
-        except OSError:
-            pass  # a teammate's, closed
-        return directories
-
-    def _try(self, removal: Callable[[], None]) -> None:
-        try:
-            removal()
-        except OSError:
-            return
-        self.changed = True
+    def _try(self, change: Callable[[], None]) -> None:
+        with contextlib.suppress(OSError):
+            change()
+            self.changes += 1
 
     def remove_ipc(self) -> None:
         """System V shared memory, semaphores and queues outlive the processes that made them."""
@@ -132,7 +139,7 @@ class Cleaner:
                 for line in table:
                     entry = dict(zip(columns, line.split(), strict=True))
                     if me in (entry["uid"], entry["cuid"]) and remove(int(entry[column])) == 0:
-                        self.changed = True
+                        self.changes += 1
 
 
 def clean(homes: list[str]) -> int:
@@ -141,7 +148,7 @@ def clean(homes: list[str]) -> int:
         os.chdir("/")
         cleaner.empty(home)
     cleaner.remove_ipc()
-    return CHANGED if cleaner.changed else 0
+    return CHANGED if cleaner.changes else 0
 
 
 def main(command: str, *arguments: str) -> int:

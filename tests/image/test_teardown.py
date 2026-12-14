@@ -78,13 +78,21 @@ def test_no_session_survives_by_killing_what_comes_to_end_it(game: Container, te
     for number in range(10):
         team = teams(1)
         game.provision(team)
-        for fork in (False, False, True, True):
-            code = LOOP.replace("FORK", str(fork)).replace("\n", "\\n")
-            game.open(team, f"{PYTHON} -I -c \"$(printf '{code}')\"")
         (uid, service) = uids(game, team)
-        until(
-            lambda u=uid: [p for p in game.of([u]) if "SIGKILL" in p["title"]], 20, "nobody loops"
-        )
+
+        def loops(uid: str = uid) -> bool:
+            return any("SIGKILL" in p["title"] for p in game.of([uid]))
+
+        def begin(team: Team = team) -> bool:
+            """They end each other as well, and sometimes the last two do so at the same moment."""
+            for fork in (False, False, True, True):
+                code = LOOP.replace("FORK", str(fork)).replace("\n", "\\n")
+                game.open(team, f"{PYTHON} -I -c \"$(printf '{code}')\"")
+            time.sleep(2)
+            return loops()
+
+        until(begin, 60, "nobody loops")
+        assert loops()
         game.teardown(team)
         assert game.of([uid, service]) == [], f"round {number}"
         time.sleep(0.2)

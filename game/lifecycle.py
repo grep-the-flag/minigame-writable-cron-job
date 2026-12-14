@@ -8,6 +8,7 @@ what is missing, so either can follow a stop at any point of the other.
 import base64
 import contextlib
 import hashlib
+import secrets
 import sys
 import threading
 import time
@@ -461,7 +462,9 @@ class Lifecycle:
             if not changed:
                 raise CommandFailed("account.py clean", "something stays")
             changed = False
-            for account in record.accounts:
+            # Not always the same one first: an account can leave its helper work for a whole call.
+            first = secrets.randbelow(len(record.accounts))
+            for account in record.accounts[first:] + record.accounts[:first]:
                 status = self._system.as_account(
                     account.uid, record.gid, share, "clean", *homes, deadline=deadline
                 )
