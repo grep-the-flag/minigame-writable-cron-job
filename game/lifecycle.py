@@ -67,6 +67,9 @@ class Lifecycle:
         # Guards everything below it; a team's entry in `_busy` is that team's lock.
         self._lock = threading.Condition()
         self._busy: dict[str, Provision | None] = {}  # `None` while the team is being removed
+        # Read once, and every team is sized from it. Without it the container does not start.
+        limit = system.pids_max()
+        self._pids = PIDS if limit is None else limit
         self._prepare()
         self._store = Store(system)
         self._records = self._store.load()
@@ -308,7 +311,7 @@ class Lifecycle:
         self._run(record, steps)
 
     def _limits(self, record: Record) -> Limits:
-        return limits(self._system.pids_max() or PIDS, len(record.players))
+        return limits(self._pids, len(record.players))
 
     def _make_group(self, record: Record) -> None:
         if record.handle not in self._system.groups():

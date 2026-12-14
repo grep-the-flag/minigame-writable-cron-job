@@ -53,7 +53,8 @@ Everybody plays in one container, so what a team can use up is bounded. `sshd` s
 connection outside the limits of the account that logs in, which is why both are counted.
 
 With `P` the container's process limit (`resources.pids`, 1024 as shipped) and one account for each
-player and one for the service account:
+player and one for the service account. The limit is read once, when the container starts, and a
+container that cannot read it does not start.
 
 - an account may have `B = max(20, P / 4 / accounts)` processes, connections included;
 - that is at most 4 connections at a time, with 2 sessions each, and at most 32 processes of its own

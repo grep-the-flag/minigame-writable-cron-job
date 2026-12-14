@@ -171,6 +171,16 @@ def test_the_limits_follow_the_containers_process_limit(system: FakeSystem) -> N
         game.teardown(sent["team_id"])
 
 
+def test_every_team_is_sized_from_the_limit_the_container_started_with(system: FakeSystem) -> None:
+    game, first, later = lifecycle(system), body(24), body(24)
+    provision(game, first)
+    system.pids = 4096
+    provision(game, later)
+    for sent in (first, later):
+        uid = system.logins()[sent["players"][0]["handle"]].uid
+        assert system.path(f"/var/lib/game-active/{uid}").read_text().split()[0] == "12"
+
+
 def test_a_repeated_provision_changes_nothing(system: FakeSystem) -> None:
     game, sent = lifecycle(system), body(2)
     provision(game, sent)

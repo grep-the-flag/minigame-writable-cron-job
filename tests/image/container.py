@@ -114,6 +114,11 @@ class Container:
     sessions: list[subprocess.Popen[str]] = field(default_factory=list[subprocess.Popen[str]])
 
     def start(self) -> None:
+        self.launch()
+        self.wait()
+
+    def launch(self, *options: str) -> None:
+        """Started, and not waited for."""
         asked = manifest()["resources"]
         self.name = docker(
             "create",
@@ -123,6 +128,7 @@ class Container:
             f"--pids-limit={asked['pids']}",
             "--publish=127.0.0.1::8000",
             "--publish=127.0.0.1::22",
+            *options,
             self.image,
         ).strip()
         token = {"run/gameframework/management-token": self.token.encode() + b"\n"}
@@ -130,7 +136,6 @@ class Container:
         if self.files:
             docker("cp", "-", f"{self.name}:/", data=archive(self.files, 0o644))
         docker("start", self.name)
-        self.wait()
 
     def wait(self) -> None:
         until(lambda: self.call("GET", "/internal/health", quiet=True)[0] == 200, 60, "no health")

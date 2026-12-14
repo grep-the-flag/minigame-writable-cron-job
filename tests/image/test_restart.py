@@ -4,6 +4,7 @@ import json
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 
@@ -191,3 +192,19 @@ def test_a_corrupt_record_stops_the_start(game: Container, teams: Teams) -> None
     docker("restart", "-t0", game.name)
     until(lambda: not game.running(), 20, "it came up")
     assert json.dumps(team.flag)[1:-1] not in game.logs()
+
+
+def test_a_container_whose_process_limit_cannot_be_read_does_not_start(
+    image: str, tmp_path: Path
+) -> None:
+    junk = tmp_path / "pids.max"
+    junk.write_text("junk")
+    container = Container(image)
+    try:
+        container.launch(f"--volume={junk}:/sys/fs/cgroup/pids.max:ro")
+        until(lambda: not container.running(), 20, "it came up")
+        assert container.logs() == (
+            "no start: LimitUnknown: /sys/fs/cgroup/pids.max: neither a number nor max\n"
+        )
+    finally:
+        container.remove()

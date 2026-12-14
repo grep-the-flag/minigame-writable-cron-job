@@ -29,6 +29,8 @@ ACCOUNT = f"{LIBEXEC}/account.py"
 INTERPRETER = (sys.executable, "-I", "-S")
 ENVIRONMENT = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"}
 
+PIDS_MAX = ("/sys/fs/cgroup/pids.max", "/sys/fs/cgroup/pids/pids.max")
+
 # A command as root: none of them waits for a player.
 COMMAND_SECONDS = 10.0
 # A command is not started with less left than this: one that has to be ended in its middle leaves
@@ -47,6 +49,10 @@ class CommandFailed(Exception):
 
 class StartFailed(CommandFailed):
     """The machine would not start another process."""
+
+
+class LimitUnknown(Exception):
+    """The container's process limit: without it no team can be given its share."""
 
 
 @dataclass(frozen=True)
@@ -368,9 +374,21 @@ class System:
         return False
 
     def pids_max(self) -> int | None:
-        """The process limit the container runs under; `None` where it has none."""
-        value = self.path("/sys/fs/cgroup/pids.max").read_text().strip()
-        return None if value == "max" else int(value)
+        """The process limit the container runs under, from cgroup v2 or else v1; `None` where it
+        has none."""
+        for name in PIDS_MAX:
+            try:
+                value = self.path(name).read_bytes().strip()
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                raise LimitUnknown(f"{name}: {type(error).__name__}") from None
+            if value == b"max":
+                return None
+            if not value.isdigit():
+                raise LimitUnknown(f"{name}: neither a number nor max")
+            return int(value)
+        raise LimitUnknown(f"neither {' nor '.join(PIDS_MAX)} is there")
 
     def listens(self, port: int) -> bool:
         """Whether the port is listened on, on every address and in every family there is."""

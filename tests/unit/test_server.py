@@ -14,6 +14,7 @@ import pytest
 from game import payload, server
 from game.lifecycle import Lifecycle
 from game.server import Handler, Server, StartError, is_local, listen, read_token, start
+from game.system import LimitUnknown
 from tests.payloads import body
 from tests.unit.fakes import FakeSystem
 
@@ -481,6 +482,18 @@ def test_the_order_of_the_start(machine: Machine) -> None:
         assert machine.mode(mount) == 0o755
 
 
+def test_there_is_no_start_without_a_process_limit(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unknown() -> int | None:
+        raise LimitUnknown("why")
+
+    monkeypatch.setattr(machine, "pids_max", unknown)
+    with pytest.raises(LimitUnknown):
+        start(machine)
+    assert SSHD not in machine.order, "nobody can log in to a container that does not start"
+
+
 def test_a_host_key_is_made_once(machine: Machine) -> None:
     machine.path("/etc/ssh/ssh_host_ed25519_key").write_text("key")
     start(machine)
@@ -548,6 +561,9 @@ def test_the_end_of_the_server_says_why(
     def fail(system: Any) -> queue.SimpleQueue[str]:
         raise StartError("sshd does not listen")
 
+    def unlimited(system: Any) -> queue.SimpleQueue[str]:
+        raise LimitUnknown("/sys/fs/cgroup/pids.max: neither a number nor max")
+
     def leave(status: int) -> None:
         raise SystemExit(status)
 
@@ -556,6 +572,7 @@ def test_the_end_of_the_server_says_why(
     for how, said in (
         (begin, "/usr/sbin/sshd ended, and the container ends with it"),
         (fail, "no start: StartError: sshd does not listen"),
+        (unlimited, "no start: LimitUnknown: /sys/fs/cgroup/pids.max: neither a number nor max"),
     ):
         monkeypatch.setattr(server, "start", how)
         with pytest.raises(SystemExit) as left:

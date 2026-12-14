@@ -13,7 +13,7 @@ import pytest
 
 from game import system as module
 from game.limits import Limits
-from game.system import CommandFailed, Login, Process, StartFailed, System
+from game.system import CommandFailed, LimitUnknown, Login, Process, StartFailed, System
 
 SHARE = Limits(8, 2, 4)
 
@@ -420,10 +420,47 @@ def test_whose_shared_memory_is_left(system: System) -> None:
         system.holds_ipc(1)
 
 
-def test_the_process_limit_of_the_container(system: System) -> None:
-    for text, value in (("1024\n", 1024), ("max\n", None)):
-        system.path("/sys/fs/cgroup/pids.max").write_text(text)
-        assert system.pids_max() == value
+V2, V1 = "/sys/fs/cgroup/pids.max", "/sys/fs/cgroup/pids/pids.max"
+
+
+def limit_file(system: System, name: str, text: str) -> None:
+    system.path(name).parent.mkdir(exist_ok=True)
+    system.path(name).write_text(text)
+
+
+@pytest.mark.parametrize("name", [V2, V1])
+@pytest.mark.parametrize(("text", "value"), [("1024\n", 1024), ("max\n", None)])
+def test_the_process_limit_is_read_in_either_layout(
+    system: System, name: str, text: str, value: int | None
+) -> None:
+    limit_file(system, name, text)
+    assert system.pids_max() == value
+
+
+def test_the_newer_layout_goes_first(system: System) -> None:
+    limit_file(system, V2, "100\n")
+    limit_file(system, V1, "200\n")
+    assert system.pids_max() == 100
+
+
+def test_a_process_limit_that_is_nowhere_is_told(system: System) -> None:
+    with pytest.raises(LimitUnknown, match=f"{V2}.*{V1}"):
+        system.pids_max()
+
+
+@pytest.mark.parametrize("name", [V2, V1])
+def test_a_process_limit_that_cannot_be_read_is_told(system: System, name: str) -> None:
+    system.path(name).mkdir(parents=True)  # nobody reads a directory, root neither
+    with pytest.raises(LimitUnknown, match=f"{name}: IsADirectoryError"):
+        system.pids_max()
+
+
+@pytest.mark.parametrize("text", ["", "junk", "-1", "10.5", "10 20", "MAX", "\u0661"])
+def test_a_process_limit_that_is_no_number_is_told(system: System, text: str) -> None:
+    limit_file(system, V2, text)
+    limit_file(system, V1, "1024\n")
+    with pytest.raises(LimitUnknown, match=f"{V2}: neither a number nor max"):
+        system.pids_max()
 
 
 HEAD = "  sl  local_address rem_address   st\n"
