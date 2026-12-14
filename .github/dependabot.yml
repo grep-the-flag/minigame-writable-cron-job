@@ -10,7 +10,9 @@ updates:
       include: scope
 
   - package-ecosystem: github-actions
-    directory: /
+    directories:
+      - /
+      - /.github/actions/*
     target-branch: main
     schedule:
       interval: weekly

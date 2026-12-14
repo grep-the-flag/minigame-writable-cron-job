@@ -30,8 +30,16 @@ jobs:
       - run: uv run pytest --cov --cov-report=term-missing --cov-fail-under=97
 
   # One image for everything below: what the tests ran on is what the contract check runs on.
-  image:
-    runs-on: ubuntu-latest
+  # Once on each platform the image is released for, natively.
+  image-test:
+    name: image-test (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-latest}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
       # Provenance carries the time of the build, and with it two builds of one image differ.
@@ -44,14 +52,14 @@ jobs:
       - run: uv sync --locked
       - name: The host
         run: |
-          uname -r
+          uname -rm
           docker version --format '{{.Server.Version}}'
           sysctl kernel.yama.ptrace_scope fs.suid_dumpable
       - run: docker build --tag writable-cron-job:test .
       - run: uv run pytest tests/image --durations=10
         env:
           GAME_IMAGE: writable-cron-job:test
-      # The gate of release.yml, on the image the tests ran on: a tag is not the first time it runs.
+      # The gate of release.yml, on the image the tests ran on.
       - name: Trivy scan (gate)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -89,3 +97,27 @@ jobs:
 
           uvx --from git+https://github.com/grep-the-flag/gameframework-sdk@v0.0.4 gameframework-contract-check \
             --manifest minigame.yaml --base-url http://127.0.0.1:8000 --token-file "$dir/token"
+
+  # What release.yml builds, by the same steps, without pushing: a tag is not the first time.
+  release-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/release-image
+        with:
+          tag: ghcr.io/grep-the-flag/minigame-writable-cron-job:ci
+
+  # The check branch protection requires. `always()`: a job that is skipped counts as passed there.
+  image:
+    needs: [image-test, release-build]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Both legs and the release's build passed
+        env:
+          LEGS: ${{ needs.image-test.result }}
+          RELEASE_BUILD: ${{ needs.release-build.result }}
+        run: |
+          echo "image-test: $LEGS, release-build: $RELEASE_BUILD"
+          [ "$LEGS" = success ] && [ "$RELEASE_BUILD" = success ]

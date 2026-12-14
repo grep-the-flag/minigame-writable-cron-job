@@ -1,7 +1,7 @@
 schema_version: 1
 contract: ">=0.1,<1.0"
 id: writable-cron-job
-version: 1.0.1
+version: 1.0.2
 name: {en: Writable Cron Job, de: Beschreibbarer Cron-Job}
 description:
   en: Escalate privileges through a world-writable maintenance script executed by cron.

@@ -31,32 +31,17 @@ jobs:
       - name: The tag is the manifest's version
         run: |
           grep -qxF "version: ${GITHUB_REF_NAME#v}" minigame.yaml
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # Built locally first: the scan runs before anything is pushed.
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          load: true
-          tags: local/writable-cron-job:scan
-      - name: Trivy scan (gate)
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: local/writable-cron-job:scan
-          format: table
-          exit-code: "1"
-          severity: CRITICAL,HIGH
-          ignore-unfixed: true
+      # Both platforms, each through the scan gate before anything is pushed, as one reference.
       - id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        uses: ./.github/actions/release-image
         with:
-          context: .
-          push: true
-          tags: ${{ env.IMAGE }}:${{ github.ref_name }}
+          tag: ${{ env.IMAGE }}:${{ github.ref_name }}
+          push: "true"
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign image (keyless, OIDC)
         run: cosign sign --yes "$IMAGE@${{ steps.build.outputs.digest }}"
