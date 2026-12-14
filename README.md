@@ -105,6 +105,9 @@ limits the framework gives it, and log in with the machine's own `ssh`; they nee
 uv run pytest tests/image
 ```
 
+A released image is one reference for `linux/amd64` and `linux/arm64`, and CI runs the image tests
+on both.
+
 `image/` holds what runs inside the container apart from the server in `game/`. The contract with the
 framework is in the [SDK](https://github.com/grep-the-flag/gameframework-sdk).
 
