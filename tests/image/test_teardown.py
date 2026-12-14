@@ -313,8 +313,10 @@ def test_a_tree_too_large_for_one_call_is_removed_by_the_next(
     )
     player = team.players[0]
     game.python(fill, team.home(player), user=game.ids(player))
-    removed = 0
-    for _ in range(20):
+    count = "import os, sys; print(sum(len(files) for _, _, files in os.walk(sys.argv[1])))"
+    left, calls = 600_000, 0
+    give_up = time.monotonic() + 300
+    while True:
         began = time.monotonic()
         status, _ = game.call("POST", "/internal/teardown", {"team_id": team.id})
         assert time.monotonic() - began < 8 + 1.5, "a call has a budget"
@@ -323,12 +325,13 @@ def test_a_tree_too_large_for_one_call_is_removed_by_the_next(
             break
         assert status == 500
         assert game.state(team) == "error"
-        removed += 1
+        now = int(game.python(count, team.home(player), user=game.ids(player)))
+        assert now < left, "every call gets further"
+        left, calls = now, calls + 1
         game.provision(other)
         game.teardown(other)
-    else:
-        raise AssertionError("it never came to an end")
-    assert removed, "the tree was no test: one call removed it"
+        assert time.monotonic() < give_up, "it never came to an end"
+    assert calls, "the tree was no test: one call removed it"
     assert nothing_left(game)
 
 
@@ -363,6 +366,53 @@ def test_a_team_without_players_comes_and_goes(shared: Container, teams: Teams) 
     assert shared.sh(f"cat {flag}", user=shared.ids(team.service)) == team.flag
     shared.teardown(team)
     assert shared.state(team) is None
+
+
+INHERIT = """
+import os, sys
+for number in (3, 7, 900):
+    os.dup2(os.open("/var/lib/game/next-id", os.O_RDONLY), number, inheritable=True)
+os.execv(sys.executable, [sys.executable, "-I", "-S", *sys.argv[1:]])
+"""
+
+
+def test_a_helper_inherits_nothing_that_is_open(shared: Container, teams: Teams) -> None:
+    team = teams(1)
+    shared.provision(team)
+    uid, gid = shared.ids(team.players[0]).split(":")
+    run = (SWITCH, "run", uid, gid, "8", "4", "/bin/ls", "/proc/self/fd")
+    assert shared.python(INHERIT, *run).split() == ["0", "1", "2", "3"], "3 is ls's"
+    shared.teardown(team)
+
+
+COST = """
+import os, resource, subprocess, sys
+def cost(files):
+    before = os.times()
+    for _ in range(5):
+        subprocess.run(
+            [sys.executable, "-I", "-S", *sys.argv[1:]], check=True,
+            preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (files, files)))
+    after = os.times()
+    return sum(after[2:4]) - sum(before[2:4])
+few = cost(64)
+many = cost(resource.getrlimit(resource.RLIMIT_NOFILE)[0])
+print(few, many)
+"""
+
+
+def test_what_a_helper_costs_does_not_depend_on_the_descriptor_limit(
+    shared: Container, teams: Teams
+) -> None:
+    """A container is commonly allowed a million open files. A helper that closed every number up
+    to there took a second of the container's half processor, and so did every team's job."""
+    team = teams(1)
+    shared.provision(team)
+    uid, gid = shared.ids(team.players[0]).split(":")
+    run = (SWITCH, "run", uid, gid, "8", "4", "/bin/true")
+    few, many = map(float, shared.python(COST, *run).split())
+    assert many < 2 * few + 0.1
+    shared.teardown(team)
 
 
 def test_what_a_helper_is_given(shared: Container, teams: Teams) -> None:

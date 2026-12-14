@@ -9,6 +9,7 @@ own. So nothing of root's ever waits for a child of its own that has become an a
 run a program: `run` is a program of its own before it changes, and `jobs` waits for nobody.
 """
 
+import contextlib
 import os
 import resource
 import signal
@@ -48,12 +49,21 @@ def run(
     for ignored in (signal.SIGPIPE, signal.SIGXFSZ):  # by this interpreter, and then by the program
         signal.signal(ignored, signal.SIG_DFL)
     os.umask(0o077)
-    os.closerange(3, resource.getrlimit(resource.RLIMIT_NOFILE)[0])
+    _close_inherited()
     os.setgroups([])
     os.setresgid(gid, gid, gid)
     os.setresuid(uid, uid, uid)
     os.chdir(home or "/")
     os.execve(program[0], program, _environment(home) if home else {})  # noqa: S606
+
+
+def _close_inherited() -> None:
+    """Every descriptor but the first three. The ones that are open, not every number there could
+    be: that is a million calls in a container."""
+    for name in os.listdir("/proc/self/fd"):
+        if int(name) > 2:
+            with contextlib.suppress(OSError):  # the one the listing itself was read from
+                os.close(int(name))
 
 
 def _environment(home: str) -> dict[str, str]:
