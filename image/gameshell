@@ -1,0 +1,21 @@
+#!/usr/local/libexec/game/sh
+# The shell of every player, and what a team's job starts in. It sets the account's limits and then
+# becomes an ordinary shell.
+#
+# The interpreter above is a copy of the shell that an account may run and not read. The kernel lets
+# nobody trace such a process or look into its memory, so the account's other processes cannot stop
+# this one before it has its limits. That holds for this process alone: a program started from here
+# before the limits are set would be an ordinary process without any, so none is. Everything up to
+# `exec` is built into the shell.
+uid=
+while read -r key real _; do
+    [ "$key" = Uid: ] && uid=$real && break
+done < /proc/self/status
+
+# The marker is there as long as the account is open. It is named by the id, which is never given
+# twice, so a login that outlived its team's removal does not find the next team's.
+{ read -r processes blocks < "/var/lib/game-active/$uid"; } 2> /dev/null || exit 1
+
+umask 077
+ulimit -c 0 && ulimit -u "$processes" && ulimit -f "$blocks" || exit 1
+exec /bin/sh "$@"
