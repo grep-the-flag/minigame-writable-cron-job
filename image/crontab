@@ -1,0 +1,1 @@
+* * * * * exec /usr/local/bin/python3 -I -S /usr/local/libexec/game/switch.py jobs

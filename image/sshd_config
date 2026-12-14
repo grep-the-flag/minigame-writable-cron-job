@@ -1,0 +1,35 @@
+# Key login only, for player accounts only, into a shell and nothing else.
+Port 22
+HostKey /etc/ssh/ssh_host_ed25519_key
+
+# Keys are kept where no player reads them, and the command that looks one up also counts the
+# account's connections. It is given the name as the client sent it.
+AuthorizedKeysFile none
+AuthorizedKeysCommand /usr/local/bin/gamekeys %u %f
+AuthorizedKeysCommandUser gamekeys
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+DenyUsers svc-*
+
+# Nothing a session could pivot through.
+DisableForwarding yes
+AllowTcpForwarding no
+AllowStreamLocalForwarding no
+AllowAgentForwarding no
+PermitTunnel no
+GatewayPorts no
+X11Forwarding no
+PermitUserRC no
+PermitUserEnvironment no
+
+# Every player reaches this port from the proxy's address, so a penalty for an address would lock
+# every team out for one team's failed logins.
+PerSourcePenalties no
+LoginGraceTime 20
+MaxStartups 30:30:60
+# Counted in `game/limits.py`.
+MaxSessions 2
+UnusedConnectionTimeout 30
+ClientAliveInterval 60
+PrintMotd no

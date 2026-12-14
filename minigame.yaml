@@ -1,0 +1,28 @@
+schema_version: 1
+contract: ">=0.1,<1.0"
+id: writable-cron-job
+version: 1.0.0
+name: {en: Writable Cron Job, de: Beschreibbarer Cron-Job}
+description:
+  en: Escalate privileges through a world-writable maintenance script executed by cron.
+  de: Erweitere deine Rechte über ein beschreibbares Wartungsskript, das von Cron ausgeführt wird.
+image: ghcr.io/grep-the-flag/minigame-writable-cron-job
+isolation_mode: shared             # the default (§2.1): escalation target is svc-<team_handle>, never root
+http:
+  port: 8000                       # framework-facing contract endpoints (§4) — no player surface needed (§5.1)
+  player_facing: false             # SSH is the only way in: no HTTP router is published for this game (§2.1)
+tcp_ports:
+  - port: 22                       # sshd, container port
+    protocol: tcp
+    description: {en: SSH access for players, de: SSH-Zugang für Spieler}
+rewards:
+  consumes:
+    - name: player_ssh_keypair
+      type: ssh_keypair
+  produces:
+    - name: cron_flag_token
+      type: token
+resources:
+  cpu: "0.5"
+  memory: 512M
+  pids: 1024                       # every account is capped; the default 256 holds about ten of them
