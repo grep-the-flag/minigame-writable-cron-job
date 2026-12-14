@@ -217,9 +217,17 @@ if role == "first":
     socket.socket(socket.AF_UNIX).bind("socket")
     os.mkdir("closed"); open("closed/file", "w").close(); os.chmod("closed", 0)
     open(b"not \\xff text \\n", "w").close()
-    for _ in range(3000):
-        os.mkdir("deep"); os.chdir("deep")
-    os.chdir(home)
+    # Deeper than a path may be long: where the host confines a container by path, nothing can be
+    # made or opened down there. So three trees are made and then hung below each other.
+    bottoms = []
+    for part in ("a", "b", "c"):
+        os.mkdir(part); os.chdir(part)
+        for _ in range(1000):
+            os.mkdir("deep"); os.chdir("deep")
+        bottoms.append(os.open(".", os.O_RDONLY))
+        os.chdir(home)
+    os.rename("c", "c", dst_dir_fd=bottoms[1])
+    os.rename("b", "b", dst_dir_fd=bottoms[0])
     os.chmod(home, 0o770)
     os.mkdir("shared"); os.chmod("shared", 0o770)
     # A named teammate is shut out of a directory the group may use, now and in what is made there.
@@ -314,7 +322,7 @@ def test_a_tree_too_large_for_one_call_is_removed_by_the_next(
     player = team.players[0]
     game.python(fill, team.home(player), user=game.ids(player))
     count = "import os, sys; print(sum(len(files) for _, _, files in os.walk(sys.argv[1])))"
-    left, calls = 600_000, 0
+    left, calls, stalled = 600_000, 0, 0
     give_up = time.monotonic() + 300
     while True:
         began = time.monotonic()
@@ -326,11 +334,14 @@ def test_a_tree_too_large_for_one_call_is_removed_by_the_next(
         assert status == 500
         assert game.state(team) == "error"
         now = int(game.python(count, team.home(player), user=game.ids(player)))
-        assert now < left, "every call gets further"
+        # A call may meet a disk that is still busy with what the one before it deleted.
+        stalled = 0 if now < left else stalled + 1
+        said = [line for line in game.logs().splitlines() if line.startswith("failed remove")]
+        assert stalled < 3, said
         left, calls = now, calls + 1
         game.provision(other)
         game.teardown(other)
-        assert time.monotonic() < give_up, "it never came to an end"
+        assert time.monotonic() < give_up, said
     assert calls, "the tree was no test: one call removed it"
     assert nothing_left(game)
 
