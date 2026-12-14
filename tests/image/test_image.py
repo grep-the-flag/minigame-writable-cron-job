@@ -112,3 +112,16 @@ def test_where_players_and_the_service_account_may_write(shared: Container, team
         assert shared.run("touch", f"{directory}/x", user=shared.ids(team.players[0])).returncode
     queue = "import ctypes; print(ctypes.CDLL(None).mq_open(b'/q', 0o102, 0o600, None))"
     assert shared.python(queue, user=shared.ids(team.players[0])) == "-1"
+
+
+def test_the_image_carries_no_installer(inside: Callable[[str], str]) -> None:
+    """The game installs nothing at run time, and a player has one tool less. `ensurepip` holds a
+    copy of `pip` of its own."""
+    names = "-name pip -o -name 'pip3*' -o -name 'pip-*' -o -name '*.whl' -o -name ensurepip"
+    found = f"find / -xdev \\( {names} \\) 2>/dev/null"
+    assert inside(found) == ""
+    assert inside("command -v pip pip3 pip3.15 || echo none") == "none"
+    for module in ("pip", "ensurepip"):
+        said = inside(f"python3 -c 'import {module}' 2>&1 || true").splitlines()[-1]
+        assert said.startswith("ModuleNotFoundError:"), said
+        assert f"'{module}'" in said

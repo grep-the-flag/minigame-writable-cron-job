@@ -3,6 +3,11 @@ FROM python:3.15-alpine@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15d
 # The digest says what the build starts from; the upgrade takes the fixes that exist since.
 RUN apk upgrade --no-cache && apk add --no-cache openssh-server openssh-keygen shadow tini
 
+# No installer: the game installs nothing at run time, and `pip` carries libraries of its own that
+# would have to be kept free of findings. `ensurepip` holds a second copy of it.
+RUN rm -rf /usr/local/bin/pip* /usr/local/lib/python3.15/site-packages/pip* \
+      /usr/local/lib/python3.15/ensurepip
+
 # No setuid or setgid program, and nowhere a player may write but where the game says so
 # (`/dev/shm` and `/dev/mqueue` are mounts: the server closes them when it starts).
 RUN find / -xdev -type f \( -perm -4000 -o -perm -2000 \) -exec chmod ug-s {} + \
