@@ -30,21 +30,15 @@ jobs:
       - run: uv run pytest --cov --cov-report=term-missing --cov-fail-under=97
 
   # One image for everything below: what the tests ran on is what the contract check runs on.
-  # Once on each platform the image is released for, natively.
-  image-test:
-    name: image-test (${{ matrix.arch }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {arch: amd64, runner: ubuntu-latest}
-          - {arch: arm64, runner: ubuntu-24.04-arm}
-    runs-on: ${{ matrix.runner }}
+  # Once on each platform the image is released for, natively. Two jobs rather than a matrix: the
+  # result of a matrix can read `success` while a leg that no runner took up was cancelled.
+  image-amd64:
+    runs-on: ubuntu-latest
     timeout-minutes: 45
-    env:
+    env: &leg-env
       # Provenance carries the time of the build, and with it two builds of one image differ.
       BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
-    steps:
+    steps: &leg-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -98,6 +92,12 @@ jobs:
           uvx --from git+https://github.com/grep-the-flag/gameframework-sdk@v0.0.4 gameframework-contract-check \
             --manifest minigame.yaml --base-url http://127.0.0.1:8000 --token-file "$dir/token"
 
+  image-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env: *leg-env
+    steps: *leg-steps
+
   # What release.yml builds, by the same steps, without pushing: a tag is not the first time.
   release-build:
     runs-on: ubuntu-latest
@@ -110,14 +110,15 @@ jobs:
 
   # The check branch protection requires. `always()`: a job that is skipped counts as passed there.
   image:
-    needs: [image-test, release-build]
+    needs: [image-amd64, image-arm64, release-build]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Both legs and the release's build passed
         env:
-          LEGS: ${{ needs.image-test.result }}
+          AMD64: ${{ needs.image-amd64.result }}
+          ARM64: ${{ needs.image-arm64.result }}
           RELEASE_BUILD: ${{ needs.release-build.result }}
         run: |
-          echo "image-test: $LEGS, release-build: $RELEASE_BUILD"
-          [ "$LEGS" = success ] && [ "$RELEASE_BUILD" = success ]
+          echo "image-amd64: $AMD64, image-arm64: $ARM64, release-build: $RELEASE_BUILD"
+          [ "$AMD64" = success ] && [ "$ARM64" = success ] && [ "$RELEASE_BUILD" = success ]

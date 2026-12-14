@@ -25,7 +25,13 @@ runs:
       with:
         image: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
         platforms: arm64
+    # No garbage collection: the last build must find every layer that was scanned in the cache, or
+    # it would run `apk` again and push what no scan has seen.
     - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      with:
+        buildkitd-config-inline: |
+          [worker.oci]
+            gc = false
     # One platform at a time, loaded, so that each is scanned before anything is pushed.
     - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
       with:
