@@ -10,6 +10,7 @@ run a program: `run` is a program of its own before it changes, and `jobs` waits
 """
 
 import contextlib
+import errno
 import os
 import resource
 import signal
@@ -114,7 +115,14 @@ def jobs() -> None:
             uid, gid, processes, blocks = map(int, numbers)
         except OSError, ValueError:
             continue  # being removed
-        if os.fork() == 0:
+        try:
+            child = os.fork()
+        except OSError as error:
+            # No process to be had just now. The next team may get one, and this one in a minute.
+            reason = errno.errorcode.get(error.errno or 0, "unknown")
+            print(f"no process for the job of {name}: {reason}", file=sys.stderr)
+            continue
+        if child == 0:
             try:
                 _job(uid, gid, processes, blocks, team)
             finally:
