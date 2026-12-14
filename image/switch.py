@@ -38,8 +38,9 @@ def run(
     home: str | None = None,
 ) -> None:
     """Become the account and run the program, with the account's limits from the first moment: the
-    account may take it over as soon as it runs. An account that is at its limit already is refused
-    the program."""
+    account may take it over as soon as it runs. The kernel looks at the limit before it counts the
+    newcomer, so an account at its limit gets this one process more, and the next is refused its
+    program."""
     check(uid, gid)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     resource.setrlimit(resource.RLIMIT_NPROC, (processes, processes))
