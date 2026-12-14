@@ -51,6 +51,15 @@ jobs:
       - run: uv run pytest tests/image --durations=10
         env:
           GAME_IMAGE: writable-cron-job:test
+      # The gate of release.yml, on the image the tests ran on: a tag is not the first time it runs.
+      - name: Trivy scan (gate)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: writable-cron-job:test
+          format: table
+          exit-code: "1"
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
       # The recipe of the SDK's README, at the tag it checks with.
       - name: Contract check
         run: |
