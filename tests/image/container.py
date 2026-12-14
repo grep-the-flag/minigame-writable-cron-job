@@ -178,8 +178,12 @@ class Container:
             raise
 
     def state(self, team: Team) -> str | None:
+        """`None` for a team the instance does not know, which is `404` and nothing else."""
         status, body = self.call("GET", f"/internal/status?team_id={team.id}")
-        return body["state"] if status == 200 else None
+        if status == 404:
+            return None
+        assert status == 200, f"status answered {status}"
+        return body["state"]
 
     def provision(self, *teams: Team) -> None:
         for team in teams:
