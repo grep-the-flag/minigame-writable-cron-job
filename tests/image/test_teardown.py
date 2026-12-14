@@ -119,13 +119,40 @@ def test_a_job_started_into_a_teardown_does_not_reach_the_next_team(
     assert not set(game.play(team, f"cat {team.log}").split()) & set(old)
 
 
+def test_an_account_that_stops_its_helpers_hangs_nobody(game: Container, teams: Teams) -> None:
+    """The flag is written by a helper that runs as the service account. Here every process of that
+    account is stopped the moment it exists."""
+    team, other = teams(1), teams(1)
+    game.provision(team)
+    background(
+        game, game.ids(team.service), "import os, signal\nwhile True: os.kill(-1, signal.SIGSTOP)"
+    )
+    uid = game.ids(team.service).split(":")[0]
+    until(lambda: game.of([uid]), 10, "nothing stops them")
+    assert game.call("POST", "/internal/provision", team.body)[0] == 202
+    game.provision(other)
+    assert game.play(other, "echo in") == "in"
+    until(
+        lambda: game.state(team) != "provisioning", 20, "the helper hangs, and its worker with it"
+    )
+    assert game.state(team) == "error"
+    assert "step=flag account.py flag: timed out" in game.logs()
+    game.provision(team)  # the stopping process was ended with the helper
+    game.teardown(team)
+
+
 # --- a login between its authentication and its account ------------------------------------------
 
 
 @pytest.fixture(scope="module")
 def tracing(image: str) -> str:
-    """The built image with `strace` on top, for tests alone."""
-    recipe = f"FROM {image}\nRUN apk add --no-cache strace\n"
+    """The built image for this test alone: its `sshd` is started below `strace`, because a host may
+    let a process trace its own descendants only."""
+    below = 'exec strace -f -qq -o /dev/null $(cat /etc/hold) /usr/sbin/sshd.real "$@"'
+    recipe = f"""FROM {image}
+RUN apk add --no-cache strace && mv /usr/sbin/sshd /usr/sbin/sshd.real
+RUN printf '#!/bin/sh\\n{below}\\n' > /usr/sbin/sshd && chmod 755 /usr/sbin/sshd
+"""
     tag = "writable-cron-job-strace:test"
     docker("build", "--quiet", f"--tag={tag}", "-", data=recipe.encode())
     return tag
@@ -146,18 +173,12 @@ def test_a_login_caught_on_its_way_to_the_account_is_ended(
     """A real login, held where it stops being root's. Its process first takes the account's group
     (`setgid`), then its user id, and then makes sure that it cannot go back (`setuid`). One that
     was let go would come to the team's closed shell and end with that shell's status, 1."""
-    game, team = start(tracing), teams(1)
+    syscall = hold.partition(":")[0]
+    options = f"-e trace={syscall} -e inject={hold}={HOLD_SECONDS * 1_000_000}"
+    game, team = start(tracing, {"etc/hold": options.encode()}), teams(1)
     game.provision(team)
-    (listener,) = [p["pid"] for p in game.processes() if "[listener]" in p["title"]]
     uid, service = uids(game, team)
     gid = game.ids(team.service).split(":")[1]
-    syscall = hold.partition(":")[0]
-    trace = f"strace -f -qq -o /dev/null -p {listener} -e trace={syscall}"
-    docker(
-        *("exec", "--detach", game.name, "sh", "-c"),
-        f"exec {trace} -e inject={hold}={HOLD_SECONDS * 1_000_000}",
-    )
-    until(lambda: game.sh(f"grep TracerPid /proc/{listener}/status").split()[1] != "0", 10, "")
 
     session = game.open(team, "echo in; sleep 600")
     title = f"sshd-session: {team.players[0]}"

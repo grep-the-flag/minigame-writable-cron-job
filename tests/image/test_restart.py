@@ -36,14 +36,14 @@ def test_the_container_ends_with_the_server_sshd_or_cron(
 def test_ready_teams_survive_a_restart(game: Container, teams: Teams) -> None:
     team = teams(2)
     game.provision(team)
-    before, key = uids(game, team), game.sh("cat /etc/ssh/ssh_host_ed25519_key.pub")
+    before, key = uids(game, team), game.sh("ssh-keygen -y -f /etc/ssh/ssh_host_ed25519_key")
     write_script(game, team, f"exec /usr/local/bin/python3 -I -c '{TAKE.replace(chr(39), '')}'")
     game.restart()
     game.jobs()
     assert game.state(team) == "ready"
     assert uids(game, team) == before
     assert game.play(team, "echo in") == "in"
-    assert game.sh("cat /etc/ssh/ssh_host_ed25519_key.pub") == key
+    assert game.sh("ssh-keygen -y -f /etc/ssh/ssh_host_ed25519_key") == key
     log = until(
         lambda: (t := game.play(team, f"cat {team.log}")) and "8001 ::ffff:0.0.0.0 2" in t and t,
         20,
@@ -65,7 +65,7 @@ def test_a_new_container_knows_nobody(start: Callable[..., Container], teams: Te
     assert first.state(team) == "ready"
     assert second.state(team) is None
     assert second.call("GET", "/internal/status") == (200, {"state": "ok", "teams": []})
-    key, base = "cat /etc/ssh/ssh_host_ed25519_key.pub", "cat /var/lib/game/next-id"
+    key, base = "ssh-keygen -y -f /etc/ssh/ssh_host_ed25519_key", "cat /var/lib/game/next-id"
     assert first.sh(key) != second.sh(key)
     assert 20000 <= int(second.sh(base)) <= 49999
     assert abs(int(first.sh(base)) - int(second.sh(base))) > 3, "each draws a base of its own"
@@ -188,6 +188,6 @@ def test_a_corrupt_record_stops_the_start(game: Container, teams: Teams) -> None
     team = teams(1)
     game.provision(team)
     game.sh(f"printf '{{' > /var/lib/game/teams/{team.id}.json")
-    docker("restart", "--time=0", game.name)
+    docker("restart", "-t0", game.name)
     until(lambda: not game.running(), 20, "it came up")
     assert json.dumps(team.flag)[1:-1] not in game.logs()

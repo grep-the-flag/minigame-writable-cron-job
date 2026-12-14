@@ -215,12 +215,12 @@ def test_keys_markers_and_records_are_closed_to_players(shared: Container, pair:
 # --- ports ---------------------------------------------------------------------------------------
 
 TAKE = """
-import itertools, socket
+import itertools, os, socket
 own = socket.gethostbyname(socket.gethostname())
 addresses = [(socket.AF_INET, a) for a in ("0.0.0.0", "127.0.0.1", "127.9.9.9", own)]
 addresses += [(socket.AF_INET6, a) for a in ("::", "::1", "::ffff:0.0.0.0", f"::ffff:{own}")]
-with open("/proc/net/if_inet6") as table:
-    for line in table:
+if os.path.exists("/proc/net/if_inet6"):
+    for line in open("/proc/net/if_inet6"):
         word = line.split()[0]
         a = ":".join(word[i:i + 4] for i in range(0, 32, 4))
         addresses.append((socket.AF_INET6, a))
@@ -394,6 +394,29 @@ def test_nothing_of_the_account_can_touch_a_shell_before_it_has_its_limits(
     assert said["held"].splitlines() == ["trace refused", "memory refused", end]
 
 
+def test_what_runs_without_limits_is_closed_to_its_account(shared: Container, pair: Pair) -> None:
+    """`sshd` runs a part of every session as the account, outside the account's limits. The kernel
+    gives root the files of a process that nobody else may look into."""
+    team, _ = pair
+    player = team.players[0]
+    sessions = [shared.open(team, "echo in; cat", *terminal) for terminal in ((), ("-tt",))]
+    for session in sessions:
+        assert session.stdout
+        assert session.stdout.readline().strip() == "in"
+    uid = shared.ids(player).split(":")[0]
+    look = "stat -c %u /proc/{0}/mem; grep 'Max processes' /proc/{0}/limits"
+    seen = {True: 0, False: 0}
+    for process in shared.of([uid]):
+        owner, limit = shared.sh(look.format(process["pid"])).splitlines()
+        limited = limit.split()[3] == "32"
+        seen[limited] += 1
+        assert limited or owner == "0", process["title"]
+    assert seen[False] == 2, "one for each connection"
+    assert seen[True] >= 2
+    for session in sessions:
+        session.kill()
+
+
 def test_a_shell_starts_for_an_open_account_alone(shared: Container, teams: Teams) -> None:
     """What a login meets that was let in and gets to its shell after the team was closed."""
     team = teams(1)
@@ -538,12 +561,11 @@ def fail_six_times(game: Container, team: Team, stranger: Team) -> None:
 def test_failed_logins_lock_nobody_out(start: Callable[..., Container], teams: Teams) -> None:
     team, stranger = teams(1), teams(1)
     config = ROOT.joinpath("image/sshd_config").read_bytes()
-    assert b"\nPerSourcePenalties no\n" in config
-    penalties = config.replace(b"\nPerSourcePenalties no\n", b"\n")
+    penalties = config.replace(b"PerSourcePenalties no", b"PerSourcePenalties yes")
     shipped, changed = start(), start(files={"etc/ssh/sshd_config": penalties})
     for game in (shipped, changed):
         game.provision(team)
         assert game.ssh(team, "true").returncode == 0
         fail_six_times(game, team, stranger)
-    assert shipped.ssh(team, "true").returncode == 0
+    assert shipped.ssh(team, "true").returncode == 0, "one team's failures lock the others out"
     assert changed.ssh(team, "true").returncode == 255, "the failures would have been penalized"

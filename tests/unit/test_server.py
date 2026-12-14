@@ -473,7 +473,7 @@ def test_the_order_of_the_start(machine: Machine) -> None:
     machine.path("/dev/shm").chmod(0o1777)
     start(machine)
     key = [entry for entry in machine.order if "ssh-keygen" in entry]
-    path = machine.path("/etc/ssh/ssh_host_ed25519_key")
+    path = machine.path("/etc/ssh/ssh_host_ed25519_key.new")
     assert key == [f"/usr/bin/ssh-keygen -q -t ed25519 -N  -C  -f {path}"]
     assert machine.order == ["bind 8000", *key, SSHD, "listens 22", "listens 22", CROND]
     assert not list(machine.path("/etc").glob("*.lock"))
@@ -508,6 +508,74 @@ def test_an_interrupted_removal_is_closed_before_anybody_can_log_in(machine: Mac
     while path.exists():
         assert time.monotonic() < deadline, "the start finishes the removal itself"
         time.sleep(0.01)
+
+
+def test_what_was_interrupted_is_taken_up_before_the_framework_is_heard(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Otherwise a call could find a team that nobody is working on yet, and both would."""
+
+    def resume(self: Lifecycle) -> None:
+        machine.order.append("resume")
+
+    def serve(self: Server, listeners: Any, ended: Any) -> None:
+        machine.order.append("serve")
+
+    monkeypatch.setattr(Lifecycle, "resume", resume)
+    monkeypatch.setattr(Server, "serve", serve)
+    start(machine)
+    assert machine.order[-3:] == [CROND, "resume", "serve"]
+
+
+def test_an_interrupted_key_generation_is_done_again(machine: Machine) -> None:
+    """What `ssh-keygen` was stopped in is no key, and `sshd` would never start with it."""
+    for name in ("ssh_host_ed25519_key.new", "ssh_host_ed25519_key.new.pub"):
+        machine.path(f"/etc/ssh/{name}").write_text("half")
+    start(machine)
+    assert machine.path("/etc/ssh/ssh_host_ed25519_key").read_text() == "key"
+    assert [path.name for path in machine.path("/etc/ssh").glob("*.new*")] == []
+
+
+def test_the_end_of_the_server_says_why(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ended: queue.SimpleQueue[str] = queue.SimpleQueue()
+    ended.put("/usr/sbin/sshd")
+
+    def begin(system: Any) -> queue.SimpleQueue[str]:
+        return ended
+
+    def fail(system: Any) -> queue.SimpleQueue[str]:
+        raise StartError("sshd does not listen")
+
+    def leave(status: int) -> None:
+        raise SystemExit(status)
+
+    monkeypatch.setattr("os._exit", leave)
+    monkeypatch.setattr("os.umask", lambda mask: 0)  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
+    for how, said in (
+        (begin, "/usr/sbin/sshd ended, and the container ends with it"),
+        (fail, "no start: StartError: sshd does not listen"),
+    ):
+        monkeypatch.setattr(server, "start", how)
+        with pytest.raises(SystemExit) as left:
+            server.main()
+        assert left.value.code == 1
+        assert capsys.readouterr().out == f"{said}\n"
+
+
+def test_a_connection_that_cannot_be_placed_ends_nothing(
+    running: Running, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as patch:
+
+        def broken(peer: tuple[Any, ...]) -> bool:
+            raise OSError(24, "Too many open files")
+
+        patch.setattr(server, "is_local", broken)
+        with socket.create_connection(running.address, timeout=3) as connection:
+            assert connection.recv(1) == b""
+    assert running.call("GET", "/internal/health")[0] == 200
 
 
 def test_there_is_no_start_without_sshd(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:

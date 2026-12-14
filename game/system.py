@@ -122,6 +122,10 @@ class System:
             with contextlib.suppress(FileNotFoundError):
                 self._unlink(path)
 
+    def move(self, old: str, new: str) -> None:
+        self._rename(self.path(old), self.path(new))
+        self._sync(self.path(new).parent)
+
     def remove_directory(self, name: str) -> bool:
         """Whether it is gone: one that still holds something stays."""
         try:

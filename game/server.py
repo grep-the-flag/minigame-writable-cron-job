@@ -192,11 +192,9 @@ class Server:
         try:
             while listener.fileno() != -1:
                 try:
-                    connection, peer = listener.accept()
+                    self._admit(*listener.accept())
                 except OSError:
                     time.sleep(0.05)  # out of descriptors, or a connection that is gone already
-                    continue
-                self._admit(connection, peer)
         finally:
             ended.put("the HTTP server")
 
@@ -289,8 +287,7 @@ def start(system: System) -> queue.SimpleQueue[str]:
     for mount in ("/dev/shm", "/dev/mqueue"):  # noqa: S108 - closed here, not used
         system.settle(mount, 0o755)
     if not system.exists(HOST_KEY):
-        options = ("-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(system.path(HOST_KEY)))
-        system.command("/usr/bin/ssh-keygen", *options)
+        _make_host_key(system)
     game = Lifecycle(system)
     game.close_removals()
 
@@ -311,15 +308,28 @@ def start(system: System) -> queue.SimpleQueue[str]:
 
     for name in services:
         threading.Thread(target=watch, args=(name,), daemon=True).start()
+    game.resume()
     http = Server(game, token, lambda: all(s.poll() is None for s in services.values()))
     http.serve(listeners, ended)
-    game.resume()
     return ended
+
+
+def _make_host_key(system: System) -> None:
+    """Beside its place: `sshd` would never start with a key that `ssh-keygen` was stopped in."""
+    new = f"{HOST_KEY}.new"
+    for left in (new, f"{new}.pub"):
+        system.remove(left)
+    options = ("-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(system.path(new)))
+    system.command("/usr/bin/ssh-keygen", *options)
+    system.remove(f"{new}.pub")
+    system.move(new, HOST_KEY)
 
 
 def main() -> NoReturn:
     os.umask(0o077)
     try:
         log(f"{start(System()).get()} ended, and the container ends with it")
+    except Exception as error:
+        log(f"no start: {type(error).__name__}: {error}")
     finally:
         os._exit(1)

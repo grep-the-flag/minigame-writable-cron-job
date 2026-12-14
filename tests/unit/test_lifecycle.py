@@ -934,3 +934,77 @@ def test_a_resume_whose_worker_cannot_start_leaves_the_team_to_the_next_call(
     assert_ready(after, game, sent)
     game.teardown(other["team_id"])
     assert state(game, other) is None
+
+
+def test_a_failure_that_cannot_be_written_down_is_still_told(
+    system: FakeSystem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The disk is full: the record on it stays unfinished, which is what a start goes on with."""
+    game, sent = lifecycle(system), body(1)
+    put = FakeSystem._put  # pyright: ignore[reportPrivateUsage]
+    full = [False]
+
+    def limited(self: FakeSystem, path: Path, data: bytes) -> None:
+        if full[0]:
+            raise OSError(28, "No space left on device")
+        put(self, path, data)
+
+    def fill(operation: str) -> None:
+        full[0] = full[0] or operation == "start groupadd"
+
+    monkeypatch.setattr(FakeSystem, "_put", limited)
+    system.before = fill
+    provision(game, sent)
+    assert state(game, sent) == "error"
+    assert not game.healthy()
+    with pytest.raises(Unfinished):
+        game.teardown(sent["team_id"])
+    full[0], system.before = False, lambda operation: None
+    provision(game, sent)
+    assert_ready(system, game, sent)
+
+
+def test_no_connection_is_counted_across_a_restart(system: FakeSystem) -> None:
+    """Whatever a stop made of the file: an entry that cannot be read would lock the account out."""
+    game, sent = lifecycle(system), body(1)
+    provision(game, sent)
+    slots = system.path(f"/var/lib/game-slots/{sent['players'][0]['handle']}")
+    slots.write_text("12")
+    again = lifecycle(system.restarted())
+    assert state(again, sent) == "ready"
+    assert not slots.exists()
+
+
+def test_a_helper_that_reports_a_failure_fails_the_step(
+    system: FakeSystem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    game, sent, whole = lifecycle(system), body(1), FakeSystem.as_account
+
+    def failing(self: FakeSystem, *arguments: Any, **options: Any) -> int:
+        return 1
+
+    monkeypatch.setattr(FakeSystem, "as_account", failing)
+    provision(game, sent)
+    record = game.status(sent["team_id"])
+    assert record is not None
+    assert (record.state, record.step) == ("error", "flag")
+    monkeypatch.setattr(FakeSystem, "as_account", whole)
+    provision(game, sent)
+    monkeypatch.setattr(FakeSystem, "as_account", failing)
+    with pytest.raises(Unfinished, match="homes"):
+        game.teardown(sent["team_id"])
+
+
+@pytest.mark.parametrize("place", ["/home", "/opt/maintenance"])
+def test_a_directory_that_holds_something_unknown_stays_and_is_told(
+    system: FakeSystem, place: str
+) -> None:
+    game, sent = lifecycle(system), body(1)
+    provision(game, sent)
+    strange = system.path(f"{place}/{sent['team_handle']}/strange")
+    strange.write_text("x")
+    with pytest.raises(Unfinished, match="accounts"):
+        game.teardown(sent["team_id"])
+    strange.unlink()
+    game.teardown(sent["team_id"])
+    assert_gone(system, game, sent)

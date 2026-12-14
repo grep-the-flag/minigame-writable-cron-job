@@ -136,7 +136,7 @@ class Container:
         until(lambda: self.call("GET", "/internal/health", quiet=True)[0] == 200, 60, "no health")
 
     def restart(self) -> None:
-        docker("restart", "--time=0", self.name)
+        docker("restart", "-t0", self.name)
         self.wait()
 
     def remove(self) -> None:

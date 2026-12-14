@@ -83,6 +83,10 @@ class Lifecycle:
         self._system.directory(JOBS, 0o700)
         self._system.directory(KEYS, 0o750, gid=keepers)
         self._system.directory(SLOTS, 0o770, gid=keepers)
+        # No connection outlives the container, and a file a stop cut short would be read as none
+        # left for its account.
+        for path in self._system.path(SLOTS).iterdir():
+            self._system.remove(f"{SLOTS}/{path.name}")
 
     # --- what the framework calls -------------------------------------------------------------
 
@@ -147,7 +151,8 @@ class Lifecycle:
                 self._close(record)
 
     def resume(self) -> None:
-        """Finish what a stop interrupted, without waiting for the framework to ask again."""
+        """Finish what a stop interrupted, without waiting for the framework to ask again. It is
+        not heard yet: no team is being worked on."""
         for record in self.records():
             removing = record.intent == "remove"
             if removing or record.state != "ready":
@@ -201,10 +206,8 @@ class Lifecycle:
         try:
             self._begin(work)
         except Unfinished:
-            try:
-                self._keep(replace(record, state="error", step="worker"))
-            finally:
-                self._release(record.team_id)
+            self._fail(record, "worker")
+            self._release(record.team_id)
             raise
 
     def _keep(self, record: Record) -> None:
@@ -222,8 +225,17 @@ class Lifecycle:
                 # error's own text could quote what it was working on.
                 reason = str(error) if isinstance(error, CommandFailed) else type(error).__name__
                 log(f"failed {record.intent} team={record.team_id} step={step} {reason}")
-                self._keep(replace(record, state="error", step=step))
+                self._fail(record, step)
                 raise Unfinished(step) from None
+
+    def _fail(self, record: Record, step: str) -> None:
+        """If even this cannot be written, the record on the disk stays unfinished, and a start
+        takes it up."""
+        failed = replace(record, state="error", step=step)
+        with self._lock:
+            self._records[record.team_id] = failed
+            with contextlib.suppress(OSError):
+                self._store.save(failed)
 
     # --- provision ----------------------------------------------------------------------------
 

@@ -69,6 +69,24 @@ def test_the_shipped_script_says_who_runs_it(shared: Container, teams: Teams) ->
     shared.teardown(team)
 
 
+def test_a_job_runs_as_the_service_account_and_as_nobody_else(
+    shared: Container, teams: Teams
+) -> None:
+    team = teams(1)
+    shared.provision(team)
+    write_script(shared, team, "exec sleep 600")
+    job_file = f"/var/lib/game-jobs/{team.service}"
+    shared.sh(f"cp {job_file} /var/lib/game-jobs/.{team.service}.new")  # one that is being written
+    shared.jobs()
+    shared.sh(f"rm /var/lib/game-jobs/.{team.service}.new")
+    (job,) = until(
+        lambda: [p for p in shared.processes() if p["title"] == "sleep 600"], 10, "no job runs"
+    )
+    uid, gid = shared.ids(team.service).split(":")
+    assert (job["effective"], job["real"], job["saved"], job["group"]) == (uid, uid, uid, gid)
+    shared.teardown(team)
+
+
 def test_one_team_cannot_stop_the_jobs_of_the_others(game: Container, teams: Teams) -> None:
     """A service account that stops whatever becomes it: were cron's own child one of those, cron
     would stand still with it."""

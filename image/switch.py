@@ -95,12 +95,14 @@ def jobs() -> None:
     the user and only then runs the program, while `crond` stands still. A team whose service
     account stopped that child would stop every other team's jobs with it."""
     for name in sorted(os.listdir(JOBS)):
+        if name.startswith("."):
+            continue  # being written
         try:
             with open(f"{JOBS}/{name}") as file:
                 *numbers, team = file.read().split()
             uid, gid, processes, blocks = map(int, numbers)
         except OSError, ValueError:
-            continue  # being written or removed
+            continue  # being removed
         if os.fork() == 0:
             try:
                 _job(uid, gid, processes, blocks, team)
