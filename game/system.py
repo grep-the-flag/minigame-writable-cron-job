@@ -16,7 +16,8 @@ import stat
 import subprocess
 import sys
 import threading
-from collections.abc import Iterable, Iterator
+import time
+from collections.abc import Generator, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,8 +31,11 @@ ENVIRONMENT = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"}
 
 # A command as root: none of them waits for a player.
 COMMAND_SECONDS = 10.0
-# How long an account's helper may take to end once its processes were ended.
-ENDING_SECONDS = 1.0
+# A command is not started with less left than this: one that has to be ended in its middle leaves
+# half of what it does.
+START_SECONDS = 0.5
+# What is kept back of a helper's time to end it, should it hang.
+ENDING_SECONDS = 2.5
 
 
 class CommandFailed(Exception):
@@ -205,10 +209,12 @@ class System:
     def add_group(self, name: str, gid: int) -> None:
         self._change("/usr/sbin/groupadd", "--gid", str(gid), name)
 
-    def remove_group(self, name: str) -> None:
-        self._change("/usr/sbin/groupdel", name)
+    def remove_group(self, name: str, deadline: float | None = None) -> None:
+        self._change("/usr/sbin/groupdel", name, deadline=deadline)
 
-    def add_login(self, name: str, login: Login, password: str) -> None:
+    def add_login(
+        self, name: str, login: Login, password: str, deadline: float | None = None
+    ) -> None:
         options = {
             "--uid": str(login.uid),
             "--gid": str(login.gid),
@@ -217,17 +223,17 @@ class System:
             "--password": password,
         }
         arguments = [part for option in options.items() for part in option]
-        self._change("/usr/sbin/useradd", "--no-create-home", *arguments, name)
+        self._change("/usr/sbin/useradd", "--no-create-home", *arguments, name, deadline=deadline)
 
-    def lock_login(self, name: str) -> None:
-        self._change("/usr/sbin/usermod", "--password", "!", name)
+    def lock_login(self, name: str, deadline: float | None = None) -> None:
+        self._change("/usr/sbin/usermod", "--password", "!", name, deadline=deadline)
 
-    def remove_login(self, name: str) -> None:
-        self._change("/usr/sbin/userdel", name)
+    def remove_login(self, name: str, deadline: float | None = None) -> None:
+        self._change("/usr/sbin/userdel", name, deadline=deadline)
 
-    def _change(self, *argv: str) -> None:
-        with self._database:
-            self.command(*argv)
+    def _change(self, *argv: str, deadline: float | None = None) -> None:
+        with self._alone(self._database, argv[0], deadline):
+            self.command(*argv, deadline=deadline)
 
     # --- commands -----------------------------------------------------------------------------
 
@@ -251,15 +257,26 @@ class System:
                 pipe.write(data or b"")
         return process
 
-    def command(self, *argv: str) -> None:
+    def command(self, *argv: str, deadline: float | None = None) -> None:
+        """Run it to its end. With a deadline, no longer than that."""
+        left = _left(argv[0], deadline)
         process = self._start(*argv)
         try:
-            status = process.wait(COMMAND_SECONDS)
+            status = process.wait(left)
         except subprocess.TimeoutExpired:
             process.kill()
             raise CommandFailed(argv[0], "timed out") from None
         if status != 0:
             raise CommandFailed(argv[0], f"exit status {status}")
+
+    @contextlib.contextmanager
+    def _alone(self, lock: threading.Lock, what: str, deadline: float | None) -> Generator[None]:
+        if not lock.acquire(timeout=-1 if deadline is None else _left(what, deadline)):
+            raise CommandFailed(what, "out of time")
+        try:
+            yield
+        finally:
+            lock.release()
 
     def service(self, *argv: str) -> subprocess.Popen[bytes]:
         """A daemon of this container: it logs where the server does."""
@@ -271,13 +288,15 @@ class System:
         gid: int,
         limits: Limits,
         *arguments: str,
-        seconds: float,
+        deadline: float,
         data: bytes | None = None,
     ) -> int:
         """Run `account.py` as the account; its exit status. Once it runs, the account's other
         processes can stop, end and trace it: it holds the account's limits, gets nothing the
-        account may not have, and its word decides nothing about another team."""
+        account may not have, and its word decides nothing about another team. One that hangs is
+        ended before the deadline."""
         name = f"account.py {arguments[0]}"
+        left = _left(name, deadline - ENDING_SECONDS)
         process = self._start(
             *INTERPRETER,
             SWITCH,
@@ -289,21 +308,21 @@ class System:
             data=data,
         )
         try:
-            return process.wait(max(0.0, seconds))
+            return process.wait(left)
         except subprocess.TimeoutExpired:
             pass
         for _ in range(3):
-            self.reap([uid])
+            self.reap([uid], deadline)
             with contextlib.suppress(subprocess.TimeoutExpired):
-                process.wait(ENDING_SECONDS)
+                process.wait(ENDING_SECONDS / 5)
                 raise CommandFailed(name, "timed out")
         raise CommandFailed(name, "timed out and could not be ended")
 
-    def reap(self, uids: Iterable[int]) -> None:
+    def reap(self, uids: Iterable[int], deadline: float | None = None) -> None:
         """End every process of these accounts. One reaper at a time: two would end each other
         (`switch.py`)."""
-        with self._reaper:
-            self.command(*INTERPRETER, SWITCH, "reap", *map(str, uids))
+        with self._alone(self._reaper, "reap", deadline):
+            self.command(*INTERPRETER, SWITCH, "reap", *map(str, uids), deadline=deadline)
 
     # --- what runs here -----------------------------------------------------------------------
 
@@ -364,3 +383,13 @@ class System:
             if not any(row[1] == f"{address}:{port:04X}" and row[3] == "0A" for row in rows):
                 return False
         return True
+
+
+def _left(what: str, deadline: float | None) -> float:
+    """How long a command may take, if there is time to start it at all."""
+    if deadline is None:
+        return COMMAND_SECONDS
+    left = min(deadline - time.monotonic(), COMMAND_SECONDS)
+    if left < START_SECONDS:
+        raise CommandFailed(what, "out of time")
+    return left

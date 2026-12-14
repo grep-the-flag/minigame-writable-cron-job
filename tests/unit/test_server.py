@@ -439,9 +439,9 @@ class Machine(FakeSystem):
         self.order.append(f"listens {port}")
         return self.ssh_listens.pop(0) if self.ssh_listens else False
 
-    def command(self, *argv: str) -> None:
+    def command(self, *argv: str, deadline: float | None = None) -> None:
         self.order.append(" ".join(argv))
-        super().command(*argv)
+        super().command(*argv, deadline=deadline)
 
 
 @pytest.fixture

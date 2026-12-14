@@ -154,6 +154,36 @@ def test_what_cannot_be_started_is_told_apart_until_something_starts(system: Sys
     assert system.startable
 
 
+def test_a_command_takes_no_longer_than_its_deadline(system: System) -> None:
+    began = time.monotonic()
+    with pytest.raises(CommandFailed, match="timed out"):
+        system.command(*shell("exec sleep 60"), deadline=began + 0.8)
+    assert 0.7 < time.monotonic() - began < 1.5
+
+
+def test_nothing_is_started_that_would_have_to_be_ended_in_its_middle(
+    system: System, tmp_path: Path
+) -> None:
+    for start in (system.command, system._change):  # pyright: ignore[reportPrivateUsage]
+        with pytest.raises(CommandFailed, match="out of time"):
+            start(*shell(f"touch {tmp_path}/started"), deadline=time.monotonic() + 0.3)
+    assert not tmp_path.joinpath("started").exists()
+
+
+def test_the_wait_for_another_command_counts(system: System) -> None:
+    holder = threading.Thread(
+        target=system._change,  # pyright: ignore[reportPrivateUsage]
+        args=shell("exec sleep 2"),
+    )
+    holder.start()
+    time.sleep(0.2)
+    began = time.monotonic()
+    with pytest.raises(CommandFailed, match="out of time"):
+        system.lock_login("somebody", deadline=began + 0.7)
+    assert time.monotonic() - began < 1.2
+    holder.join()
+
+
 def test_a_service_is_left_running(system: System) -> None:
     service = system.service(*shell("exec sleep 60"))
     assert service.poll() is None
@@ -164,6 +194,11 @@ def test_a_service_is_left_running(system: System) -> None:
 # --- helpers -------------------------------------------------------------------------------------
 
 Switch = Callable[[str], Path]
+
+
+def within(seconds: float) -> float:
+    """A deadline that leaves a helper this long, and the time to end it."""
+    return time.monotonic() + seconds + module.ENDING_SECONDS
 
 
 @pytest.fixture
@@ -194,7 +229,6 @@ def switch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Switch:
         )
         monkeypatch.setattr(module, "SWITCH", str(script))
         monkeypatch.setattr(module, "ACCOUNT", str(helper))
-        monkeypatch.setattr(module, "ENDING_SECONDS", 0.3)
         return calls
 
     return make
@@ -204,7 +238,9 @@ def test_a_helper_is_started_through_the_switch_and_its_status_returned(
     system: System, switch: Switch, tmp_path: Path
 ) -> None:
     calls = switch("pass")
-    assert system.as_account(20001, 20000, SHARE, "read", "3", seconds=5, data=b"flag") == 3
+    assert (
+        system.as_account(20001, 20000, SHARE, "read", "3", deadline=within(5), data=b"flag") == 3
+    )
     assert tmp_path.joinpath("data").read_text() == "flag"
     said = calls.read_text().split()
     assert said[:5] == ["run", "20001", "20000", "8", "4"]
@@ -229,14 +265,14 @@ def test_no_child_of_the_servers_becomes_an_account_before_it_runs_a_program(
     monkeypatch.setattr(subprocess, "Popen", noted)
     system.command("/usr/bin/true")
     system.reap([20001])
-    system.as_account(20001, 20000, SHARE, "quick", "0", seconds=5)
+    system.as_account(20001, 20000, SHARE, "quick", "0", deadline=within(5))
     system.service("/usr/bin/true").wait()
     assert started == [set()] * 4
 
 
 def test_a_helper_that_does_not_read_is_no_error(system: System, switch: Switch) -> None:
     switch("pass")
-    assert system.as_account(20001, 20000, SHARE, "early", "0", seconds=5, data=b"x") == 0
+    assert system.as_account(20001, 20000, SHARE, "early", "0", deadline=within(5), data=b"x") == 0
 
 
 def test_a_helper_that_hangs_is_ended_by_the_reaper(
@@ -245,8 +281,8 @@ def test_a_helper_that_hangs_is_ended_by_the_reaper(
     calls = switch(f"os.kill(int(open({str(tmp_path / 'pid')!r}).read()), signal.SIGKILL)")
     began = time.monotonic()
     with pytest.raises(CommandFailed, match=r"account.py hang: timed out$"):
-        system.as_account(20001, 20000, SHARE, "hang", "0", seconds=0.5)
-    assert time.monotonic() - began < 3
+        system.as_account(20001, 20000, SHARE, "hang", "0", deadline=within(0.8))
+    assert time.monotonic() - began < 0.8 + module.ENDING_SECONDS
     assert calls.read_text().splitlines()[1:] == ["reap 20001"]
 
 
@@ -255,7 +291,7 @@ def test_a_helper_nobody_can_end_fails_after_three_tries(
 ) -> None:
     calls = switch("pass")
     with pytest.raises(CommandFailed, match="could not be ended"):
-        system.as_account(20001, 20000, SHARE, "hang", "0", seconds=0.3)
+        system.as_account(20001, 20000, SHARE, "hang", "0", deadline=within(0.8))
     assert calls.read_text().splitlines()[1:] == ["reap 20001"] * 3
     os.kill(int(tmp_path.joinpath("pid").read_text()), 9)
 

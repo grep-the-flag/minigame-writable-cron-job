@@ -18,6 +18,14 @@ from tests.unit.fakes import Crash, FakeSystem
 Body = dict[str, Any]
 
 
+@pytest.fixture(autouse=True)
+def impatient(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What is kept back to start a command or to end a helper, in the proportion of the budgets
+    used here."""
+    monkeypatch.setattr("game.system.START_SECONDS", 0.01, raising=False)
+    monkeypatch.setattr("game.system.ENDING_SECONDS", 0.03)
+
+
 def at_once(work: Callable[[], None]) -> None:
     work()
 
@@ -378,11 +386,11 @@ def test_changes_to_the_account_database_are_made_one_at_a_time(system: FakeSyst
     inside, most = [0], [0]
     command = system.command
 
-    def counted(*argv: str) -> None:
+    def counted(*argv: str, deadline: float | None = None) -> None:
         inside[0] += 1
         most[0] = max(most[0], inside[0])
         time.sleep(0.005)
-        command(*argv)
+        command(*argv, deadline=deadline)
         inside[0] -= 1
 
     system.command = counted  # type: ignore[method-assign]
@@ -775,18 +783,10 @@ def test_a_teardown_ends_the_teams_processes_and_logins_and_no_others(system: Fa
         process(204, uid, state="Z"),
     ]
     system.running = [*doomed, *spared]
-    reaped: list[set[int]] = []
-    real = system.reap
-
-    def reap(uids: Any) -> None:
-        reaped.append(set(uids))
-        real(uids)
-
-    system.reap = reap  # type: ignore[method-assign]
     game.teardown(sent["team_id"])
     assert sorted(p.pid for p in system.running) == [1, 200, 201, 202, 203, 204]
-    assert reaped[0] == {uid, service}
-    assert all(uids <= {uid, service} for uids in reaped)
+    assert system.reaped[0] == {uid, service}
+    assert all(uids <= {uid, service} for uids in system.reaped)
     assert state(game, sent) is None
 
 
@@ -1007,4 +1007,97 @@ def test_a_directory_that_holds_something_unknown_stays_and_is_told(
         game.teardown(sent["team_id"])
     strange.unlink()
     game.teardown(sent["team_id"])
+    assert_gone(system, game, sent)
+
+
+# --- what the review of the finished code found --------------------------------------------------
+
+
+def test_a_removal_is_on_the_disk_before_anything_is_removed(
+    system: FakeSystem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also when the disk took no record at the first attempt: a stop in the middle of the second
+    one is a removal to finish, and never a team that looks ready."""
+    game, sent = lifecycle(system), body(1)
+    provision(game, sent)
+    put = FakeSystem._put  # pyright: ignore[reportPrivateUsage]
+
+    def full(self: FakeSystem, path: Path, data: bytes) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(FakeSystem, "_put", full)
+    with pytest.raises(Unfinished):
+        game.teardown(sent["team_id"])
+    assert_ready(system, game, sent)
+    monkeypatch.setattr(FakeSystem, "_put", put)
+
+    def stop(operation: str) -> None:
+        if operation.startswith("unlink"):
+            system.crash_after(2)  # this one still happens
+
+    system.before = stop
+    with pytest.raises(Crash):
+        game.teardown(sent["team_id"])
+    assert [entry for entry in system.log[-3:] if entry.startswith("unlink")]
+    after = system.restarted()
+    again = lifecycle(after)
+    again.close_removals()
+    assert_closed(after, sent)
+    again.resume()
+    assert_gone(after, again, sent)
+
+
+STAGES = ("usermod", "reap", "helper clean", "userdel", "groupdel")
+
+
+@pytest.mark.parametrize("slow", STAGES)
+def test_a_teardown_answers_within_its_budget_whatever_takes_long(
+    system: FakeSystem, slow: str
+) -> None:
+    game, sent = lifecycle(system, budget=0.4), body(2)
+    provision(game, sent)
+    system.faults.slow = {slow: 5}
+    began = time.monotonic()
+    with pytest.raises(Unfinished):
+        game.teardown(sent["team_id"])
+    assert time.monotonic() - began < 0.4 + 0.2
+    system.faults.slow = {}
+    game.teardown(sent["team_id"])
+    assert_gone(system, game, sent)
+
+
+def test_a_teardown_waits_for_the_account_database_within_its_budget(system: FakeSystem) -> None:
+    game, sent, other = Lifecycle(system, budget=0.4), body(1), body(1)
+    provision(game, sent)
+    wait_for(lambda: state(game, sent) == "ready")
+    system.faults.slow = {"useradd": 2}
+    provision(game, other)
+    wait_for(lambda: system.log[-1].startswith("shadow"))  # inside `useradd`
+    began = time.monotonic()
+    with pytest.raises(Unfinished):
+        game.teardown(sent["team_id"])
+    assert time.monotonic() - began < 0.4 + 0.2
+    system.faults.slow = {}
+    wait_for(lambda: state(game, other) == "ready")
+    game.teardown(sent["team_id"])
+    assert state(game, sent) is None
+
+
+def test_a_large_team_is_removed_over_several_calls(system: FakeSystem) -> None:
+    game, sent = lifecycle(system, budget=0.4), body(12)
+    provision(game, sent)
+    system.faults.slow = {"userdel": 0.08}
+    left: list[int] = []
+    for _ in range(10):
+        began = time.monotonic()
+        try:
+            game.teardown(sent["team_id"])
+        except Unfinished:
+            left.append(len(system.logins()))
+        else:
+            break
+        finally:
+            assert time.monotonic() - began < 0.4 + 0.2
+    assert len(left) >= 2, "one call did it all: this showed nothing"
+    assert left == sorted(set(left), reverse=True), "every call gets further"
     assert_gone(system, game, sent)

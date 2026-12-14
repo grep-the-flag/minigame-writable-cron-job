@@ -17,7 +17,7 @@ from dataclasses import replace
 from game.limits import Limits, limits
 from game.payload import Invalid, Provision
 from game.records import FIRST_ID, LAST_ID, Account, Counter, CounterError, Record, Store
-from game.system import LIBEXEC, CommandFailed, Login, Process, System
+from game.system import ENDING_SECONDS, LIBEXEC, CommandFailed, Login, Process, System
 
 HOMES = "/home"
 KEYS = "/etc/ssh/game-keys"
@@ -350,8 +350,9 @@ class Lifecycle:
         *arguments: str,
         data: bytes | None = None,
     ) -> None:
+        deadline = time.monotonic() + HELPER_SECONDS + ENDING_SECONDS
         status = self._system.as_account(
-            account.uid, record.gid, share, *arguments, seconds=HELPER_SECONDS, data=data
+            account.uid, record.gid, share, *arguments, deadline=deadline, data=data
         )
         if status != 0:
             raise CommandFailed(f"account.py {arguments[0]}", f"exit status {status}")
@@ -389,16 +390,24 @@ class Lifecycle:
 
     def _remove(self, record: Record, deadline: float) -> None:
         """Everything of the team, access first. What is not done within the deadline stays
-        recorded, and the next call goes on with it."""
+        recorded, and the next call goes on with it.
+
+        The intent is on the disk before anything is taken away. Where it cannot be written the team
+        stays what it was, in memory too: the next call must not take a removal for recorded that a
+        stop would forget."""
         if record.intent != "remove":
             record = replace(record, intent="remove", state="error", step="begun")
-            self._run(record, [("record", lambda: self._keep(record))])
+            try:
+                self._keep(record)
+            except OSError as error:
+                log(f"failed remove team={record.team_id} step=record {type(error).__name__}")
+                raise Unfinished("record") from None
         steps = (
             ("close", lambda: self._close(record)),
-            ("lock", lambda: self._lock_logins(record)),
+            ("lock", lambda: self._lock_logins(record, deadline)),
             ("processes", lambda: self._end_processes(record, deadline)),
             ("homes", lambda: self._empty_homes(record, deadline)),
-            ("accounts", lambda: self._remove_accounts(record)),
+            ("accounts", lambda: self._remove_accounts(record, deadline)),
             ("record", lambda: self._forget(record)),
         )
         self._run(record, steps)
@@ -412,29 +421,30 @@ class Lifecycle:
         self._system.remove(f"{JOBS}/{record.service.name}")
         self._system.remove(f"{MAINTENANCE}/{record.handle}/maintenance.sh")
 
-    def _lock_logins(self, record: Record) -> None:
+    def _lock_logins(self, record: Record, deadline: float) -> None:
         logins, passwords = self._system.logins(), self._system.passwords()
         for account in record.players:
             if account.name in logins and passwords.get(account.name) != "!":
-                self._system.lock_login(account.name)
+                self._system.lock_login(account.name, deadline)
 
     def _end_processes(self, record: Record, deadline: float) -> None:
         """Until a look finds nothing: the logins root still holds for the team, and whatever runs
         as one of its accounts. The reaper runs once even when nothing looks alive."""
         uids = {account.uid for account in record.accounts}
         players = {account.name for account in record.players}
-        self._system.reap(uids)
+        self._system.reap(uids, deadline)
         while True:
             processes = self._system.processes()
             logins = _logins_of(players, processes)
             alive = {uid for p in processes if not p.dead for uid in p.uids & uids}
             if not logins and not alive:
                 return
-            _in_time("processes", deadline)
+            if time.monotonic() > deadline:
+                raise CommandFailed("processes", "out of time")
             for pid in logins:
                 self._system.end(pid)
             if alive:
-                self._system.reap(alive)
+                self._system.reap(alive, deadline)
             time.sleep(0.02)
 
     def _empty_homes(self, record: Record, deadline: float) -> None:
@@ -452,24 +462,23 @@ class Lifecycle:
                 raise CommandFailed("account.py clean", "something stays")
             changed = False
             for account in record.accounts:
-                left = _in_time("account.py clean", deadline)
                 status = self._system.as_account(
-                    account.uid, record.gid, share, "clean", *homes, seconds=left
+                    account.uid, record.gid, share, "clean", *homes, deadline=deadline
                 )
                 if status not in (0, CHANGED):
                     raise CommandFailed("account.py clean", f"exit status {status}")
                 changed |= status == CHANGED
 
-    def _remove_accounts(self, record: Record) -> None:
+    def _remove_accounts(self, record: Record, deadline: float) -> None:
         for account in record.accounts:
             there = account.name in self._system.logins()
             if not there and account.name in self._system.passwords():
                 # What a stop inside `userdel` leaves. No tool here removes it but `userdel`, which
                 # wants the whole account.
-                self._system.add_login(account.name, *_wanted(record, account))
+                self._system.add_login(account.name, *_wanted(record, account), deadline)
                 there = True
             if there:
-                self._system.remove_login(account.name)
+                self._system.remove_login(account.name, deadline)
         for account in record.players:
             self._system.remove(f"{SLOTS}/{account.name}")
         directory = f"{MAINTENANCE}/{record.handle}"
@@ -478,7 +487,7 @@ class Lifecycle:
             if not self._system.remove_directory(name):
                 raise CommandFailed("rmdir", "not empty")
         if record.handle in self._system.groups():
-            self._system.remove_group(record.handle)
+            self._system.remove_group(record.handle, deadline)
 
     def _forget(self, record: Record) -> None:
         with self._lock:
@@ -523,13 +532,6 @@ def _same_team(request: Provision, handle: str, players: Iterable[tuple[str, str
 def _fingerprint(public_key: str) -> str:
     digest = hashlib.sha256(base64.b64decode(public_key.split()[1])).digest()
     return "SHA256:" + base64.b64encode(digest).decode("ascii").rstrip("=")
-
-
-def _in_time(what: str, deadline: float) -> float:
-    left = deadline - time.monotonic()
-    if left <= 0:
-        raise CommandFailed(what, "out of time")
-    return left
 
 
 def _logins_of(players: set[str], processes: list[Process]) -> set[int]:

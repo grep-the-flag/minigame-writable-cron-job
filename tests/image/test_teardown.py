@@ -317,7 +317,7 @@ def test_a_tree_too_large_for_one_call_is_removed_by_the_next(
     for _ in range(20):
         began = time.monotonic()
         status, _ = game.call("POST", "/internal/teardown", {"team_id": team.id})
-        assert time.monotonic() - began < 8 + 5, "a call has a budget"
+        assert time.monotonic() - began < 8 + 1.5, "a call has a budget"
         assert game.ssh(team, "true").returncode == 255
         if status == 200:
             break

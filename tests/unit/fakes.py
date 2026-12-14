@@ -3,13 +3,17 @@ and helpers kept beside them. Every single operation can be the last one before 
 of a command that writes two files included."""
 
 import shutil
+import subprocess
 import threading
-from collections.abc import Callable, Iterable
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
+from game import system as module
 from game.limits import Limits
-from game.system import CommandFailed, Process, StartFailed, System
+from game.system import Process, StartFailed, System
 
 
 class Crash(BaseException):
@@ -29,7 +33,28 @@ class Faults:
     """What goes wrong with commands: by the name of the command, or of the helper's action."""
 
     fail: set[str] = field(default_factory=set[str])
+    slow: dict[str, float] = field(default_factory=dict[str, float])  # seconds
     unstartable: bool = False
+
+
+class Running:
+    """A process that was started, as `subprocess` shows it."""
+
+    stdin = None
+
+    def __init__(self, status: int, seconds: float) -> None:
+        self._status, self._until = status, time.monotonic() + seconds
+
+    def wait(self, timeout: float | None = None) -> int:
+        left = self._until - time.monotonic()
+        if timeout is not None and left > timeout:
+            time.sleep(timeout)
+            raise subprocess.TimeoutExpired("fake", timeout)
+        time.sleep(max(0.0, left))
+        return self._status
+
+    def kill(self) -> None:
+        self._until = 0.0
 
 
 class FakeSystem(System):
@@ -40,6 +65,7 @@ class FakeSystem(System):
         self.immortal: set[int] = set()
         self.ipc: set[int] = set()
         self.helpers: list[Helper] = []
+        self.reaped: list[set[int]] = []
         self.log: list[str] = []
         self.faults = Faults()
         self.before: Callable[[str], None] = lambda operation: None
@@ -144,18 +170,32 @@ class FakeSystem(System):
         new.write_text("".join(f"{entry}\n" for entry in [*kept, *([line] if line else [])]))
         new.replace(path)
 
-    def _run(self, name: str) -> None:
+    # --- commands --------------------------------------------------------------------------
+
+    def _start(self, *argv: str, data: bytes | None = None) -> Any:
+        """Everything the real one starts ends up here. What a command does is done at once; how
+        long it takes, and whether it fails, is up to the test."""
+        if argv[3:5] == (module.SWITCH, "run"):
+            uid, gid, processes, blocks = map(int, argv[5:9])
+            assert argv[9:13] == (*module.INTERPRETER, module.ACCOUNT)
+            arguments = argv[13:]
+            self.helpers.append(Helper(uid, Limits(processes, 0, blocks), arguments, data))
+            name, effect = f"helper {arguments[0]}", lambda: self._help(uid, gid, arguments, data)
+        elif argv[3:5] == (module.SWITCH, "reap"):
+            name, effect = "reap", lambda: self._reap({int(uid) for uid in argv[5:]})
+        else:
+            name = argv[0].rsplit("/")[-1]
+            effect = lambda: self._command(name, argv)  # noqa: E731
         if self.faults.unstartable:
             self.startable = False
             raise StartFailed(name, "EAGAIN")
         self.startable = True
         self.tick(f"start {name}")
-        if name in self.faults.fail:
-            raise CommandFailed(name, "exit status 1")
+        status = 1 if name in self.faults.fail else effect()
+        return Running(status, self.faults.slow.get(name, 0))
 
-    def command(self, *argv: str) -> None:
-        program, name = argv[0].rsplit("/")[-1], argv[-1]
-        self._run(program)
+    def _command(self, program: str, argv: tuple[str, ...]) -> int:
+        name = argv[-1]
         options = dict(zip(argv[1:-1:2], argv[2:-1:2], strict=False))
         match program:
             case "groupadd":
@@ -177,7 +217,7 @@ class FakeSystem(System):
                 self._line("shadow", name, f"{name}:{options['--password']}::0:::::")
             case "usermod":
                 if name not in self.logins():
-                    raise CommandFailed(program, "exit status 6")
+                    return 6
                 self._line("shadow", name, f"{name}:{options['--password']}::0:::::")
             case "userdel":
                 assert name in self.logins()
@@ -187,22 +227,11 @@ class FakeSystem(System):
                 Path(name).write_text("key")
             case _:
                 assert program == "true"
+        return 0
 
-    # --- helpers and processes -----------------------------------------------------------------
+    # --- helpers and processes -------------------------------------------------------------
 
-    def as_account(
-        self,
-        uid: int,
-        gid: int,
-        limits: Limits,
-        *arguments: str,
-        seconds: float,
-        data: bytes | None = None,
-    ) -> int:
-        self._run(f"helper {arguments[0]}")
-        self.helpers.append(Helper(uid, limits, arguments, data))
-        if seconds <= 0:
-            raise CommandFailed(f"account.py {arguments[0]}", "timed out")
+    def _help(self, uid: int, gid: int, arguments: tuple[str, ...], data: bytes | None) -> int:
         match arguments:
             case ("mode", mode, name):
                 assert self._owner(self.path(name))[0] == uid
@@ -227,12 +256,12 @@ class FakeSystem(System):
             case _:
                 raise AssertionError(arguments)
 
-    def reap(self, uids: Iterable[int]) -> None:
-        self._run("reap")
-        doomed = set(uids)
+    def _reap(self, doomed: set[int]) -> int:
+        self.reaped.append(doomed)
         self.running = [
             p for p in self.running if not p.uids & doomed or p.dead or p.pid in self.immortal
         ]
+        return 0
 
     def processes(self) -> list[Process]:
         return list(self.running)
