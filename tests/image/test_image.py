@@ -28,7 +28,7 @@ def test_what_sshd_needs_and_what_it_must_not_have(inside: Callable[[str], str])
     assert "pam" not in inside(
         "ldd /usr/sbin/sshd /usr/lib/ssh/sshd-session /usr/lib/ssh/sshd-auth"
     )
-    assert inside("busybox | head -n 1").startswith("BusyBox v1.37.")
+    assert inside("busybox | head -n 1").startswith("BusyBox v1.38.")
 
 
 def test_nothing_that_belongs_to_one_container_is_in_the_image(
