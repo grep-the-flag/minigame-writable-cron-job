@@ -111,7 +111,8 @@ def test_the_server_configuration_in_effect(shared: Container) -> None:
     options: dict[str, str] = {}
     for line in shared.sh("/usr/sbin/sshd -T").splitlines():
         name, _, value = line.partition(" ")
-        options[name] = value
+        # Keywords are case-insensitive: OpenSSH writes them in lower case before 10.4, mixed after.
+        options[name.lower()] = value
     expected = {
         "port": "22",
         "authorizedkeyscommand": "/usr/local/bin/gamekeys %u %f",

@@ -1,4 +1,4 @@
-FROM python:3.15-alpine@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd
+FROM python:3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
 
 # The digest says what the build starts from; the upgrade takes the fixes that exist since.
 RUN apk upgrade --no-cache && apk add --no-cache openssh-server openssh-keygen shadow tini
